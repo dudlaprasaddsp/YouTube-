@@ -1,4 +1,73 @@
-      - name: Install dependencies
+name: Auto Generate & Upload YouTube Stock Videos
+
+on:
+  schedule:
+    # 8:30 AM IST (3:00 AM UTC), Mon–Fri
+    - cron: '0 3 * * 1-5'
+    # 1:00 PM IST (7:30 AM UTC), Mon–Fri
+    - cron: '30 7 * * 1-5'
+    # 4:30 PM IST (11:00 AM UTC), Mon–Fri
+    - cron: '0 11 * * 1-5'
+  workflow_dispatch:
+    inputs:
+      slot:
+        description: 'Run slot (morning / midday / evening)'
+        required: true
+        default: 'evening'
+
+permissions:
+  contents: write
+
+jobs:
+  build-and-upload:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Install FFmpeg
         run: |
-          pip install --upgrade pip
-          pip install -r requirements.txt edge-tts
+          sudo apt-get update
+          sudo apt-get install -y ffmpeg
+
+      - name: Install Python dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt edge-tts yfinance Pillow google-api-python-client google-auth-httplib2 google-auth-oauthlib
+
+      - name: Determine run slot
+        id: slot
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            echo "run_slot=${{ github.event.inputs.slot }}" >> "$GITHUB_OUTPUT"
+          elif [ "${{ github.event.schedule }}" = "0 11 * * 1-5" ]; then
+            echo "run_slot=evening" >> "$GITHUB_OUTPUT"
+          elif [ "${{ github.event.schedule }}" = "30 7 * * 1-5" ]; then
+            echo "run_slot=midday" >> "$GITHUB_OUTPUT"
+          else
+            echo "run_slot=morning" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Generate and upload video
+        env:
+          YT_CLIENT_ID: ${{ secrets.YT_CLIENT_ID }}
+          YT_CLIENT_SECRET: ${{ secrets.YT_CLIENT_SECRET }}
+          YT_REFRESH_TOKEN: ${{ secrets.YT_REFRESH_TOKEN }}
+          YT_PRIVACY: public
+          RUN_SLOT: ${{ steps.slot.outputs.run_slot }}
+        run: python generate_and_upload.py
+
+      - name: Commit updated episode_index.json
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          if [ -f episode_index.json ]; then
+            git add episode_index.json
+            git diff --cached --quiet || (git commit -m "Update episode index" && git push)
+          fi
