@@ -1,0 +1,7 @@
+yfinance
+matplotlib
+Pillow
+gTTS
+google-api-python-client
+google-auth-oauthlib
+google-auth-httplib2
