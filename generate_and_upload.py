@@ -19,7 +19,11 @@ OUT_DIR = Path("build_output")
 OUT_DIR.mkdir(exist_ok=True)
 INDEX_FILE = Path("episode_index.json")
 
-# Indian English neural voice ("en-IN-PrabhatNeural" or "en-IN-NeerjaNeural")
+# Original voice reference file (upload my_voice.wav to the root of your repo)
+REF_VOICE_PATH = Path("my_voice.wav")
+_tts_model = None
+
+# Fallback Indian English neural voice if my_voice.wav is not uploaded yet
 VOICE = os.environ.get("TTS_VOICE", "en-IN-PrabhatNeural").strip()
 VOICE_RATE = os.environ.get("TTS_RATE", "-5%").strip()
 
@@ -275,7 +279,22 @@ def get_font(size, bold=False):
 
 
 def make_voice(text, out_path):
-    """Generate clear Indian English voiceover using edge-tts."""
+    """Clone user's original voice from my_voice.wav on CPU (falls back to edge-tts if missing)."""
+    global _tts_model
+    if REF_VOICE_PATH.exists():
+        import torchaudio
+        from chatterbox.tts_turbo import ChatterboxTurboTTS
+
+        if _tts_model is None:
+            _tts_model = ChatterboxTurboTTS.from_pretrained(device="cpu", nano=True)
+
+        wav = _tts_model.generate(text, audio_prompt_path=str(REF_VOICE_PATH))
+        wav_path = str(out_path).replace(".mp3", ".wav")
+        torchaudio.save(wav_path, wav, _tts_model.sr)
+        subprocess.run(["ffmpeg", "-y", "-i", wav_path, str(out_path)], check=True)
+        return
+
+    # Fallback to edge-tts if my_voice.wav has not been uploaded yet
     async def _run():
         comm = edge_tts.Communicate(text, VOICE, rate=VOICE_RATE)
         await comm.save(str(out_path))
@@ -349,7 +368,6 @@ def load_next_topic():
 
 # ---------------- SLIDE RENDERERS ----------------
 def draw_topics_overview_slide(topic_title, chapter_headings, today_str, out_png):
-    """Slide 1: Lists all topics first so viewers see the agenda clearly."""
     w, h = 1280, 720
     img = Image.new("RGB", (w, h), BG_COLOR)
     d = ImageDraw.Draw(img)
@@ -372,7 +390,6 @@ def draw_topics_overview_slide(topic_title, chapter_headings, today_str, out_png
 
 
 def draw_market_pulse_slide(snap, today_str, out_png):
-    """Slide 2: Indian Indices snapshot."""
     w, h = 1280, 720
     img = Image.new("RGB", (w, h), BG_COLOR)
     d = ImageDraw.Draw(img)
@@ -397,7 +414,6 @@ def draw_market_pulse_slide(snap, today_str, out_png):
 
 
 def draw_world_markets_slide(snap, today_str, out_png):
-    """Slide 3: US, European & Asian market indices in a 2-column grid."""
     w, h = 1280, 720
     img = Image.new("RGB", (w, h), BG_COLOR)
     d = ImageDraw.Draw(img)
@@ -429,7 +445,6 @@ def draw_world_markets_slide(snap, today_str, out_png):
 
 
 def draw_forex_slide(snap, today_str, out_png):
-    """Slide 4: Key INR & major global forex pairs."""
     w, h = 1280, 720
     img = Image.new("RGB", (w, h), BG_COLOR)
     d = ImageDraw.Draw(img)
@@ -462,7 +477,6 @@ def draw_forex_slide(snap, today_str, out_png):
 
 
 def draw_crypto_slide(snap, today_str, out_png):
-    """Slide 5: Major 24/7 cryptocurrencies."""
     w, h = 1280, 720
     img = Image.new("RGB", (w, h), BG_COLOR)
     d = ImageDraw.Draw(img)
@@ -495,7 +509,6 @@ def draw_crypto_slide(snap, today_str, out_png):
 
 
 def draw_topic_detail_slide(num, total, heading, bullets, out_png):
-    """Slides 6+: Explains one topic at a time with clean bullet points."""
     w, h = 1280, 720
     img = Image.new("RGB", (w, h), BG_COLOR)
     d = ImageDraw.Draw(img)
@@ -524,7 +537,6 @@ def draw_topic_detail_slide(num, total, heading, bullets, out_png):
 
 
 def draw_short_slide(snap, topic, today_str, out_png):
-    """Vertical 1080x1920 slide for YouTube Shorts highlighting all 4 asset classes."""
     w, h = 1080, 1920
     img = Image.new("RGB", (w, h), BG_COLOR)
     d = ImageDraw.Draw(img)
@@ -537,7 +549,6 @@ def draw_short_slide(snap, topic, today_str, out_png):
         d.text((70, y), line, font=get_font(56, bold=True), fill=TEXT_WHITE)
         y += 70
 
-    # Key cross-market snapshot for Shorts (1 from each category)
     highlight_items = [
         ("Nifty 50", ""),
         ("S&P 500", ""),
@@ -555,7 +566,6 @@ def draw_short_slide(snap, topic, today_str, out_png):
         d.text((665, y + 68), f"{sign}{pct:.2f}%", font=get_font(46, bold=True), fill=color)
         y += 200
 
-    # Topics preview
     y += 30
     d.text((70, y), "TODAY'S TOPICS", font=get_font(32, bold=True), fill=ACCENT_BLUE)
     y += 55
