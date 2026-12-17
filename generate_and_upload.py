@@ -1,379 +1,758 @@
+import asyncio
 import datetime
 import json
 import os
 import subprocess
-import matplotlib
-matplotlib.use("Agg")
-import matplotlib.pyplot as plt
-import yfinance as yf
-from gtts import gTTS
-from PIL import Image, ImageDraw, ImageFont
+import textwrap
+from pathlib import Path
 
-from google.oauth2.credentials import Credentials
+import edge_tts
+import yfinance as yf
 from google.auth.transport.requests import Request
+from google.oauth2.credentials import Credentials
 from googleapiclient.discovery import build
 from googleapiclient.http import MediaFileUpload
+from PIL import Image, ImageDraw, ImageFont
 
-# =========================================================
-# CONFIGURATION
-# =========================================================
-PRIVACY_STATUS = os.environ.get("YT_PRIVACY", "unlisted")  # "unlisted", "private", or "public"
-UPLOAD_SLOT = os.environ.get("UPLOAD_SLOT", "evening")     # "morning", "midday", or "evening"
-OUT_DIR = "build_output"
-STATE_FILE = "episode_index.json"
-os.makedirs(OUT_DIR, exist_ok=True)
+# ---------------- CONFIG ----------------
+OUT_DIR = Path("build_output")
+OUT_DIR.mkdir(exist_ok=True)
+INDEX_FILE = Path("episode_index.json")
 
-INDICES = {
+# Indian English neural voice ("en-IN-PrabhatNeural" or "en-IN-NeerjaNeural")
+VOICE = os.environ.get("TTS_VOICE", "en-IN-PrabhatNeural").strip()
+VOICE_RATE = os.environ.get("TTS_RATE", "-5%").strip()
+
+RUN_SLOT = os.environ.get("RUN_SLOT", "evening").strip().lower()
+YT_PRIVACY = os.environ.get("YT_PRIVACY", "public").strip().lower()
+
+# Colors (Dark finance theme)
+BG_COLOR = (13, 17, 23)
+CARD_BG = (22, 27, 34)
+ACCENT = (0, 212, 170)
+ACCENT_BLUE = (88, 166, 255)
+TEXT_WHITE = (240, 246, 252)
+TEXT_MUTED = (139, 148, 158)
+GREEN = (63, 185, 80)
+RED = (248, 81, 73)
+
+# ---------------- EPISODE TOPICS ----------------
+TOPICS = [
+    {
+        "title": "Past to Present: How Trading Moved from Floors to AI",
+        "hashtags": "#StockMarketHistory #AlgoTrading #IndianStockMarket #NSE",
+        "chapters": [
+            {
+                "heading": "Early Tape & Floor Era (1900s–1960s)",
+                "bullets": [
+                    "Paper certificates, ticker tapes & physical trading rings",
+                    "Birth of tape reading and classical speculation",
+                    "Key books: Reminiscences of a Stock Operator & Security Analysis",
+                ],
+                "speech": (
+                    "First, the early tape and floor era, from the nineteen hundreds to the nineteen sixties. "
+                    "Stocks traded as physical paper certificates, and prices arrived on printed ticker tapes. "
+                    "This era gave birth to tape reading and the foundations of value investing, captured in "
+                    "classic books like Edwin Lefevre's Reminiscences of a Stock Operator and Benjamin Graham's Security Analysis."
+                ),
+            },
+            {
+                "heading": "Institutional & Electronic Shift (1970s–2010s)",
+                "bullets": [
+                    "Rise of mutual funds, index funds & chart analysis",
+                    "Screen-based trading replaced physical floors",
+                    "Key books: One Up On Wall Street & Market Wizards",
+                ],
+                "speech": (
+                    "Second, the institutional and electronic shift. From the nineteen seventies onward, "
+                    "mutual funds and index funds grew rapidly. By the two thousands, screen-based online brokers "
+                    "opened intraday, swing, and derivatives trading to everyday investors. Defining books from "
+                    "these decades include Peter Lynch's One Up On Wall Street and Jack Schwager's Market Wizards."
+                ),
+            },
+            {
+                "heading": "Modern Algorithmic & AI Era (2020s–Present)",
+                "bullets": [
+                    "High-frequency trading & instant digital settlements",
+                    "Quant models track liquidity, volume & real-time flows",
+                    "Key books: The Man Who Solved the Market & The Psychology of Money",
+                ],
+                "speech": (
+                    "Third, the modern algorithmic and AI era. Today, quantitative models and high-frequency "
+                    "algorithms process market data in microseconds. For individual investors, understanding "
+                    "liquidity, discipline, and compounding matters more than ever, as highlighted in "
+                    "The Man Who Solved the Market and Morgan Housel's The Psychology of Money."
+                ),
+            },
+        ],
+    },
+    {
+        "title": "Value vs Growth vs Index Investing: Which Books & Styles?",
+        "hashtags": "#ValueInvesting #IndexFunds #StockMarketBooks #FinanceIndia",
+        "chapters": [
+            {
+                "heading": "Value & Margin of Safety",
+                "bullets": [
+                    "Buy strong businesses below intrinsic value",
+                    "Focus on balance sheets, moats & patient holding",
+                    "Authors: Benjamin Graham, Robert Hagstrom & Pat Dorsey",
+                ],
+                "speech": (
+                    "First, value investing. Pioneered by Benjamin Graham in The Intelligent Investor, "
+                    "value investing focuses on buying strong businesses below their true worth with a margin "
+                    "of safety. Pat Dorsey later expanded on economic moats, showing how durable competitive "
+                    "advantages protect long-term profits."
+                ),
+            },
+            {
+                "heading": "Growth & Indian Compounding",
+                "bullets": [
+                    "Target high-quality businesses with steady earnings growth",
+                    "Look for clean governance & strong return on capital",
+                    "Authors: Peter Lynch, Saurabh Mukherjea & Mohnish Pabrai",
+                ],
+                "speech": (
+                    "Second, growth and compounding. Peter Lynch popularized investing in businesses you "
+                    "understand in One Up On Wall Street. In the Indian context, Coffee Can Investing by "
+                    "Saurabh Mukherjea and The Dhandho Investor by Mohnish Pabrai show how patience and "
+                    "quality governance compound wealth over decades."
+                ),
+            },
+            {
+                "heading": "Passive Index Investing",
+                "bullets": [
+                    "Own broad market indices like Nifty 50 at low cost",
+                    "Removes stock-picking bias and high fee drag",
+                    "Authors: John C. Bogle & Burton G. Malkiel",
+                ],
+                "speech": (
+                    "Third, passive index investing. John Bogle, in The Little Book of Common Sense Investing, "
+                    "and Burton Malkiel, in A Random Walk Down Wall Street, showed that owning the broad market "
+                    "at low cost beats most short-term stock pickers over long periods."
+                ),
+            },
+        ],
+    },
+    {
+        "title": "Why Trading Psychology Beats Indicators",
+        "hashtags": "#TradingPsychology #RiskManagement #SwingTrading #NSE",
+        "chapters": [
+            {
+                "heading": "Technical Analysis Has Limits",
+                "bullets": [
+                    "Charts map price, volume & trend probabilities",
+                    "No indicator works in every single market regime",
+                    "Key book: Technical Analysis of the Financial Markets (John Murphy)",
+                ],
+                "speech": (
+                    "First, technical analysis has limits. John Murphy's Technical Analysis of the Financial "
+                    "Markets is the classic guide to reading trends, support, resistance, and volume. "
+                    "However, charts only show probabilities—no single indicator predicts every move."
+                ),
+            },
+            {
+                "heading": "Mastering Mindset & Discipline",
+                "bullets": [
+                    "Fear and greed cause late entries and early exits",
+                    "Think in probabilities over a large series of trades",
+                    "Key books: Trading in the Zone & The Psychology of Money",
+                ],
+                "speech": (
+                    "Second, mastering mindset and discipline. In Trading in the Zone, Mark Douglas explains "
+                    "why successful traders accept risk before entering and avoid emotional reactions to a single "
+                    "outcome. Morgan Housel reinforces that behavior often matters more than raw intelligence in finance."
+                ),
+            },
+            {
+                "heading": "Managing Randomness & Risk",
+                "bullets": [
+                    "Protect capital from rare, unexpected shocks",
+                    "Keep position sizes small enough to survive drawdowns",
+                    "Key books: Fooled by Randomness & The Black Swan (Nassim Taleb)",
+                ],
+                "speech": (
+                    "Third, managing randomness and risk. Nassim Nicholas Taleb, in Fooled by Randomness "
+                    "and The Black Swan, reminds us that rare, unpredictable events happen more often than "
+                    "models suggest. Smart position sizing ensures one surprise never wipes out your capital."
+                ),
+            },
+        ],
+    },
+    {
+        "title": "Dalal Street History, Behavioral Finance & Derivatives",
+        "hashtags": "#DalalStreet #Derivatives #BehavioralFinance #IndianStocks",
+        "chapters": [
+            {
+                "heading": "Cycles of Dalal Street",
+                "bullets": [
+                    "Markets swing between optimism, euphoria & panic",
+                    "Every boom-bust cycle teaches liquidity & risk lessons",
+                    "Key book: Bulls, Bears, and Other Beasts (Santosh Nair)",
+                ],
+                "speech": (
+                    "First, cycles of Dalal Street. Santosh Nair's Bulls, Bears, and Other Beasts captures "
+                    "how Indian markets evolved through historic rallies, reforms, and crashes. Studying past "
+                    "cycles helps investors stay calm when greed or panic takes over headlines."
+                ),
+            },
+            {
+                "heading": "Indian Behavioral Finance",
+                "bullets": [
+                    "Overconfidence & herd behavior hurt retail returns",
+                    "Patience and contrarian thinking create an edge",
+                    "Key book: Value Investing and Behavioral Finance (Parag Parikh)",
+                ],
+                "speech": (
+                    "Second, Indian behavioral finance. Parag Parikh showed how human biases like herd "
+                    "mentality and impatience drive poor decisions in Indian equities. Recognizing your own "
+                    "biases is often the fastest way to improve long-term results."
+                ),
+            },
+            {
+                "heading": "Understanding Derivatives Safely",
+                "bullets": [
+                    "Futures & options magnify both gains and losses",
+                    "Use them for hedging, volatility & defined-risk setups",
+                    "Authors: Sheldon Natenberg & Ashwani Gujral",
+                ],
+                "speech": (
+                    "Third, understanding derivatives safely. Option Volatility and Pricing by Sheldon Natenberg "
+                    "and How to Make Money Trading Derivatives by Ashwani Gujral explain how futures and options "
+                    "actually work—treating them as risk-management and volatility tools rather than lottery tickets."
+                ),
+            },
+        ],
+    },
+]
+
+# ---------------- MARKET TICKERS ----------------
+INDIA_KEYS = ["Nifty 50", "Sensex", "Nifty Bank"]
+WORLD_KEYS = ["S&P 500", "Nasdaq", "Dow Jones", "FTSE 100", "DAX", "Nikkei 225", "Hang Seng"]
+FX_KEYS = ["USD/INR", "EUR/INR", "GBP/INR", "EUR/USD", "USD/JPY", "US Dollar Index"]
+CRYPTO_KEYS = ["Bitcoin", "Ethereum", "Solana", "BNB", "XRP", "Dogecoin"]
+
+TICKERS = {
+    # India
     "Nifty 50": "^NSEI",
     "Sensex": "^BSESN",
     "Nifty Bank": "^NSEBANK",
+    # United States
+    "S&P 500": "^GSPC",
+    "Nasdaq": "^IXIC",
+    "Dow Jones": "^DJI",
+    # Europe & Asia
+    "FTSE 100": "^FTSE",
+    "DAX": "^GDAXI",
+    "Nikkei 225": "^N225",
+    "Hang Seng": "^HSI",
+    # Foreign Exchange
+    "USD/INR": "INR=X",
+    "EUR/INR": "EURINR=X",
+    "GBP/INR": "GBPINR=X",
+    "EUR/USD": "EURUSD=X",
+    "USD/JPY": "JPY=X",
+    "US Dollar Index": "DX-Y.NYB",
+    # Crypto (24/7 Markets)
+    "Bitcoin": "BTC-USD",
+    "Ethereum": "ETH-USD",
+    "Solana": "SOL-USD",
+    "BNB": "BNB-USD",
+    "XRP": "XRP-USD",
+    "Dogecoin": "DOGE-USD",
 }
 
-STOCKS = [
-    ("Reliance", "RELIANCE.NS"), ("TCS", "TCS.NS"), ("HDFC Bank", "HDFCBANK.NS"),
-    ("Infosys", "INFY.NS"), ("ICICI Bank", "ICICIBANK.NS"), ("SBI", "SBIN.NS"),
-    ("Bharti Airtel", "BHARTIARTL.NS"), ("ITC", "ITC.NS"), ("L&T", "LT.NS"),
-    ("Kotak Bank", "KOTAKBANK.NS"), ("Axis Bank", "AXISBANK.NS"), ("HUL", "HINDUNILVR.NS"),
-    ("Maruti", "MARUTI.NS"), ("Sun Pharma", "SUNPHARMA.NS"), ("Bajaj Finance", "BAJFINANCE.NS"),
-    ("NTPC", "NTPC.NS"), ("Power Grid", "POWERGRID.NS"), ("M&M", "M&M.NS"),
-    ("Titan", "TITAN.NS"), ("Wipro", "WIPRO.NS"), ("HCL Tech", "HCLTECH.NS"),
-    ("Adani Ports", "ADANIPORTS.NS"), ("ONGC", "ONGC.NS"), ("Coal India", "COALINDIA.NS"),
-    ("JSW Steel", "JSWSTEEL.NS"), ("Tata Steel", "TATASTEEL.NS"), ("IndusInd Bank", "INDUSINDBK.NS"),
-]
 
-# Deep topic-wise curriculum paired with present market conditions
-TOPICS = [
-    {
-        "title": "History of Foreign & Indian Stock Markets (From Amsterdam to NSE)",
-        "hashtags": "#StockMarketHistory #IndianStockMarket #Nifty50 #Sensex #FinanceIndia",
-        "chapters": [
-            ("Where Global Markets Began", "In 1602, the Dutch East India Company issued the first publicly traded shares in Amsterdam so investors could share profits from global trade without funding an entire ship alone."),
-            ("Wall Street & Global Benchmarks", "In 1792, 24 brokers signed the Buttonwood Agreement in New York, forming the roots of the NYSE. Today, the S&P 500 and Dow Jones still set the morning mood for Indian equities."),
-            ("Birth of BSE & NSE in India", "Indian share trading started under a Mumbai banyan tree in the 1850s, becoming the Bombay Stock Exchange in 1875. NSE arrived in 1994 with electronic screens, replacing paper slips with fast digital execution."),
-            ("What History Teaches Today", "From the 2008 global crash to the 2020 recovery, sharp falls happen during fear spikes, while long-term trends follow corporate earnings and liquidity."),
-        ],
-    },
-    {
-        "title": "How to Trade & Use a Stock Broker Safely in India",
-        "hashtags": "#HowToTrade #DematAccount #StockBroker #TradingIndia #BeginnersGuide",
-        "chapters": [
-            ("Role of a SEBI-Registered Broker", "You cannot buy shares directly from NSE or BSE. Your broker links your bank account and Demat account to the exchange and routes every buy or sell order electronically."),
-            ("Market Order vs Limit Order", "A Market Order executes immediately at the best available price, which can cause slippage in volatile stocks. A Limit Order executes only at your chosen price or better."),
-            ("Stop-Loss & Risk Management", "Professionals decide their exit before entering. A stop-loss order automatically caps downside risk so one bad trade never damages your entire capital."),
-            ("Delivery (CNC) vs Intraday (MIS)", "CNC holds shares in your Demat account for the long term. MIS offers same-day margin but requires squaring off before the broker auto-square-off window near market close."),
-            ("Hidden Trading Charges", "Even with zero brokerage on delivery, STT, GST, exchange transaction fees, and stamp duty apply. Always calculate net profit after charges."),
-        ],
-    },
-    {
-        "title": "FII, DII & Promoters: Who Actually Moves the Market?",
-        "hashtags": "#FIIDII #PromoterHolding #SmartMoney #StockMarketIndia #NSE",
-        "chapters": [
-            ("Foreign Institutional Investors (FIIs)", "FIIs are global hedge funds, pension funds, and sovereign funds. Rising US bond yields or a stronger dollar often trigger FII outflows from Indian large-caps."),
-            ("Domestic Institutional Investors (DIIs)", "DIIs include Indian mutual funds, LIC, and domestic banks. Consistent monthly SIP flows allow DIIs to buy dips and balance out foreign selling."),
-            ("Reading Daily FII & DII Net Data", "NSE publishes gross buy, gross sell, and net flows every evening. When both FIIs and DIIs buy together, rallies tend to have stronger breadth."),
-            ("Why Promoter Holding Matters", "Promoters are the founders and controlling owners. Rising promoter stake signals confidence, while high promoter pledging means shares are mortgaged for loans, raising risk during corrections."),
-        ],
-    },
-    {
-        "title": "How Bulk & Block Deals Work + What the Market Depends On",
-        "hashtags": "#BulkDeals #BlockDeals #MacroEconomics #InvestingIndia #Nifty50",
-        "chapters": [
-            ("Bulk Deals vs Block Deals", "A Bulk Deal occurs during normal market hours when more than 0.5 percent of a company's shares trade. A Block Deal uses a dedicated window for huge institutional orders without spiking open-market prices."),
-            ("How Big Deals Are Reported", "After 3:30 PM, exchanges disclose buyer name, seller name, quantity, and execution price. Retail investors use this data to spot institutional accumulation or exits."),
-            ("Short-Term Market Drivers", "Day-to-day prices react to global liquidity, US Fed and RBI interest rate signals, crude oil prices, and USD-INR movement."),
-            ("Long-Term Wealth Driver", "Over 3 to 10 years, noise fades and stock prices strictly track earnings growth, return on equity, and clean balance sheets."),
-        ],
-    },
-]
-
-
-def load_font(size):
-    for path in [
-        "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
-        "/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf",
-    ]:
+# ---------------- HELPERS ----------------
+def get_font(size, bold=False):
+    candidates = [
+        "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf" if bold else "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+        "/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf" if bold else "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf",
+    ]
+    for path in candidates:
         if os.path.exists(path):
             return ImageFont.truetype(path, size)
     return ImageFont.load_default()
 
 
-def wrap_text(draw, text, font, max_width):
-    words, lines, current = text.split(), [], ""
-    for w in words:
-        test = (current + " " + w).strip()
-        bbox = draw.textbbox((0, 0), test, font=font)
-        if bbox[2] - bbox[0] <= max_width:
-            current = test
-        else:
-            if current:
-                lines.append(current)
-            current = w
-    if current:
-        lines.append(current)
-    return lines
+def make_voice(text, out_path):
+    """Generate clear Indian English voiceover using edge-tts."""
+    async def _run():
+        comm = edge_tts.Communicate(text, VOICE, rate=VOICE_RATE)
+        await comm.save(str(out_path))
+
+    asyncio.run(_run())
 
 
-def load_state():
-    if os.path.exists(STATE_FILE):
-        with open(STATE_FILE, "r") as f:
-            return json.load(f).get("next_idx", 0) % len(TOPICS)
-    return 0
-
-
-def save_state(idx):
-    with open(STATE_FILE, "w") as f:
-        json.dump({"next_idx": idx}, f, indent=2)
-
-
-# =========================================================
-# 1. FETCH PRESENT MARKET CONDITION
-# =========================================================
-def fetch_market_data():
-    data = {}
-    for name, ticker in {**INDICES, **dict(STOCKS)}.items():
-        try:
-            df = yf.Ticker(ticker).history(period="5d")
-            if len(df) >= 2:
-                prev_close = float(df["Close"].iloc[-2])
-                close = float(df["Close"].iloc[-1])
-                pct = ((close - prev_close) / prev_close) * 100
-                data[name] = {
-                    "ticker": ticker,
-                    "close": round(close, 2),
-                    "pct": round(pct, 2),
-                    "history": df["Close"].tolist(),
-                }
-        except Exception as e:
-            print(f"Skipping {name}: {e}")
-    return data
-
-
-# =========================================================
-# 2. SLIDE GENERATORS
-# =========================================================
-def make_short_slide(data, topic, slot_label, out_img):
-    W, H = 1080, 1920
-    img = Image.new("RGB", (W, H), (11, 17, 32))
-    draw = ImageDraw.Draw(img)
-
-    badge_f = load_font(34)
-    title_f = load_font(56)
-    row_f = load_font(42)
-    body_f = load_font(38)
-    small_f = load_font(28)
-
-    today = datetime.date.today().strftime("%d %b %Y")
-    draw.rounded_rectangle([(70, 90), (620, 155)], radius=16, fill=(16, 185, 129))
-    draw.text((95, 104), f"{slot_label} • {today}", fill=(11, 17, 32), font=badge_f)
-
-    y = 205
-    for idx_name in INDICES:
-        if idx_name in data:
-            it = data[idx_name]
-            color = (34, 197, 94) if it["pct"] >= 0 else (239, 68, 68)
-            sign = "+" if it["pct"] >= 0 else ""
-            draw.rounded_rectangle([(70, y), (W - 70, y + 125)], radius=20, fill=(30, 41, 59))
-            draw.text((105, y + 22), idx_name, fill=(241, 245, 249), font=row_f)
-            draw.text((105, y + 72), f"₹{it['close']:,.2f}", fill=(203, 213, 225), font=small_f)
-            draw.text((W - 310, y + 40), f"{sign}{it['pct']:.2f}%", fill=color, font=title_f)
-            y += 148
-
-    stocks_only = {k: v for k, v in data.items() if k not in INDICES}
-    top_g = sorted(stocks_only.items(), key=lambda x: x[1]["pct"], reverse=True)[:2]
-    top_l = sorted(stocks_only.items(), key=lambda x: x[1]["pct"])[:2]
-
-    y += 20
-    draw.text((70, y), "TOP MOVERS RIGHT NOW", fill=(248, 250, 252), font=badge_f)
-    y += 55
-    for name, it in top_g:
-        draw.text((90, y), f"▲ {name}: +{it['pct']:.2f}%", fill=(34, 197, 94), font=row_f)
-        y += 58
-    for name, it in top_l:
-        draw.text((90, y), f"▼ {name}: {it['pct']:.2f}%", fill=(239, 68, 68), font=row_f)
-        y += 58
-
-    y += 35
-    draw.line([(70, y), (W - 70, y)], fill=(51, 65, 85), width=4)
-    y += 45
-    draw.text((70, y), "TODAY'S DEEP CONCEPT:", fill=(16, 185, 129), font=badge_f)
-    y += 55
-    for line in wrap_text(draw, topic["title"], body_f, W - 140):
-        draw.text((70, y), line, fill=(241, 245, 249), font=body_f)
-        y += 54
-
-    draw.text((70, H - 145), "Full episode drops at 4:30 PM IST", fill=(16, 185, 129), font=body_f)
-    draw.text((70, H - 90), "Educational only • Not SEBI investment advice", fill=(148, 163, 184), font=small_f)
-    img.save(out_img)
-
-
-def make_chart_slide(name, item, out_img):
-    fig = plt.figure(figsize=(12.8, 7.2), dpi=100, facecolor="#0b1120")
-    ax = fig.add_axes([0.08, 0.16, 0.86, 0.62], facecolor="#1e293b")
-    hist = item["history"]
-    color = "#22c55e" if item["pct"] >= 0 else "#ef4444"
-    ax.plot(range(len(hist)), hist, color=color, linewidth=4, marker="o", markersize=8)
-    ax.fill_between(range(len(hist)), hist, min(hist) * 0.995, color=color, alpha=0.18)
-    ax.set_title(f"{name} ({item['ticker']}) — Present 5-Day Trend", color="#f8fafc", fontsize=22, pad=18, fontweight="bold")
-    ax.tick_params(colors="#cbd5e1", labelsize=12)
-    ax.grid(color="#334155", linestyle="--", linewidth=0.8)
-    sign = "+" if item["pct"] >= 0 else ""
-    fig.text(0.08, 0.88, f"Close: ₹{item['close']:,.2f}   |   Move: {sign}{item['pct']:.2f}%", color=color, fontsize=22, fontweight="bold")
-    fig.text(0.08, 0.04, "Present Market Condition • Educational Only, Not SEBI Advice", color="#94a3b8", fontsize=12)
-    fig.savefig(out_img, facecolor="#0b1120")
-    plt.close(fig)
-
-
-def make_topic_slide(ep_title, heading, body, idx, total, out_img):
-    W, H = 1280, 720
-    img = Image.new("RGB", (W, H), (11, 17, 32))
-    draw = ImageDraw.Draw(img)
-
-    top_f = load_font(24)
-    head_f = load_font(44)
-    body_f = load_font(32)
-    foot_f = load_font(20)
-
-    draw.text((70, 48), ep_title[:75], fill=(16, 185, 129), font=top_f)
-    draw.text((W - 210, 48), f"Part {idx}/{total}", fill=(148, 163, 184), font=top_f)
-    draw.line([(70, 92), (W - 70, 92)], fill=(51, 65, 85), width=3)
-
-    draw.text((70, 140), heading, fill=(248, 250, 252), font=head_f)
-    y = 235
-    for line in wrap_text(draw, body, body_f, W - 140):
-        draw.text((70, y), line, fill=(203, 213, 225), font=body_f)
-        y += 52
-
-    draw.text((70, H - 55), "Deep Concept Series • Educational Purposes Only (Not SEBI Advice)", fill=(148, 163, 184), font=foot_f)
-    img.save(out_img)
-
-
-# =========================================================
-# 3. VIDEO BUILDERS
-# =========================================================
-def render_segment(img_path, text, out_mp4, max_sec=None):
-    aud_path = out_mp4.replace(".mp4", ".mp3")
-    gTTS(text=text, lang="en", tld="co.in").save(aud_path)
+def render_mp4(img_path, audio_path, out_mp4):
+    """Combine a PNG slide and MP3 audio into an H.264/AAC MP4."""
     cmd = [
-        "ffmpeg", "-y", "-loop", "1", "-i", img_path, "-i", aud_path,
-        "-c:v", "libx264", "-tune", "stillimage", "-pix_fmt", "yuv420p",
-        "-c:a", "aac", "-b:a", "128k", "-shortest",
+        "ffmpeg", "-y",
+        "-loop", "1", "-i", str(img_path),
+        "-i", str(audio_path),
+        "-c:v", "libx264", "-tune", "stillimage",
+        "-c:a", "aac", "-b:a", "128k",
+        "-pix_fmt", "yuv420p",
+        "-shortest",
+        str(out_mp4),
     ]
-    if max_sec:
-        cmd += ["-t", str(max_sec)]
-    cmd.append(out_mp4)
     subprocess.run(cmd, check=True)
 
 
-def build_short(data, topic, slot_label):
-    img_p = os.path.join(OUT_DIR, "short.png")
-    vid_p = os.path.join(OUT_DIR, "short.mp4")
-    make_short_slide(data, topic, slot_label, img_p)
-
-    nifty = data.get("Nifty 50", {"pct": 0})
-    sensex = data.get("Sensex", {"pct": 0})
-    script = (
-        f"Market pulse update. Nifty 50 moved {nifty['pct']:+.2f} percent and Sensex moved {sensex['pct']:+.2f} percent. "
-        f"Today's deep lesson covers {topic['title']}. Watch the full breakdown on our channel."
-    )
-    render_segment(img_p, script, vid_p, max_sec=28)
-    return vid_p
-
-
-def build_long_video(data, topic):
-    segments = []
-    # Part 1: Present market condition (Nifty, Sensex, Bank Nifty)
-    for idx_name in INDICES:
-        if idx_name in data:
-            it = data[idx_name]
-            img_p = os.path.join(OUT_DIR, f"idx_{idx_name.replace(' ', '_')}.png")
-            seg_p = os.path.join(OUT_DIR, f"idx_{idx_name.replace(' ', '_')}.mp4")
-            make_chart_slide(idx_name, it, img_p)
-            narration = f"Let's check present market condition. {idx_name} closed at {it['close']:,.2f}, moving {it['pct']:+.2f} percent."
-            render_segment(img_p, narration, seg_p)
-            segments.append(seg_p)
-
-    # Part 2: Deep topic-wise lesson
-    total = len(topic["chapters"])
-    for i, (heading, body) in enumerate(topic["chapters"], start=1):
-        img_p = os.path.join(OUT_DIR, f"chap_{i}.png")
-        seg_p = os.path.join(OUT_DIR, f"chap_{i}.mp4")
-        make_topic_slide(topic["title"], heading, body, i, total, img_p)
-        render_segment(img_p, f"{heading}. {body}", seg_p)
-        segments.append(seg_p)
-
-    list_file = os.path.join(OUT_DIR, "concat.txt")
-    with open(list_file, "w") as f:
-        for p in segments:
-            f.write(f"file '{os.path.abspath(p)}'\n")
-
-    out_vid = os.path.join(OUT_DIR, "long_episode.mp4")
-    subprocess.run(["ffmpeg", "-y", "-f", "concat", "-safe", "0", "-i", list_file, "-c", "copy", out_vid], check=True)
-    return out_vid
+def concat_mp4s(mp4_list, out_mp4):
+    concat_file = OUT_DIR / "concat.txt"
+    with open(concat_file, "w", encoding="utf-8") as f:
+        for p in mp4_list:
+            f.write(f"file '{Path(p).resolve()}'\n")
+    cmd = [
+        "ffmpeg", "-y",
+        "-f", "concat", "-safe", "0", "-i", str(concat_file),
+        "-c", "copy",
+        str(out_mp4),
+    ]
+    subprocess.run(cmd, check=True)
 
 
-# =========================================================
-# 4. UPLOAD TO YOUTUBE
-# =========================================================
+def fetch_market_snapshot():
+    """Fetch latest close and % change for India, World, Forex, and Crypto."""
+    snap = {}
+    for name, sym in TICKERS.items():
+        try:
+            hist = yf.Ticker(sym).history(period="5d")
+            if len(hist) >= 2:
+                close = float(hist["Close"].iloc[-1])
+                prev = float(hist["Close"].iloc[-2])
+                pct = ((close - prev) / prev) * 100.0
+                snap[name] = (close, pct)
+            elif len(hist) == 1:
+                close = float(hist["Close"].iloc[-1])
+                snap[name] = (close, 0.0)
+            else:
+                snap[name] = (0.0, 0.0)
+        except Exception:
+            snap[name] = (0.0, 0.0)
+    return snap
+
+
+def load_next_topic():
+    idx = 0
+    if INDEX_FILE.exists():
+        try:
+            idx = int(json.loads(INDEX_FILE.read_text(encoding="utf-8")).get("index", 0))
+        except Exception:
+            idx = 0
+    topic = TOPICS[idx % len(TOPICS)]
+    # Advance to the next topic once per day (after the evening Full Episode)
+    if RUN_SLOT == "evening":
+        INDEX_FILE.write_text(json.dumps({"index": (idx + 1) % len(TOPICS)}), encoding="utf-8")
+    return topic
+
+
+# ---------------- SLIDE RENDERERS ----------------
+def draw_topics_overview_slide(topic_title, chapter_headings, today_str, out_png):
+    """Slide 1: Lists all topics first so viewers see the agenda clearly."""
+    w, h = 1280, 720
+    img = Image.new("RGB", (w, h), BG_COLOR)
+    d = ImageDraw.Draw(img)
+
+    d.rectangle([0, 0, w, 10], fill=ACCENT)
+    d.text((70, 50), f"GLOBAL & INDIAN MARKETS  |  {today_str}", font=get_font(22, bold=True), fill=ACCENT)
+    d.text((70, 95), "Today's Topics", font=get_font(54, bold=True), fill=TEXT_WHITE)
+    d.text((70, 165), topic_title, font=get_font(26), fill=TEXT_MUTED)
+
+    y = 240
+    for i, heading in enumerate(chapter_headings, start=1):
+        d.rounded_rectangle([70, y, w - 70, y + 95], radius=14, fill=CARD_BG, outline=(48, 54, 61), width=2)
+        d.rounded_rectangle([95, y + 20, 150, y + 75], radius=10, fill=ACCENT)
+        d.text((113, y + 28), str(i), font=get_font(34, bold=True), fill=BG_COLOR)
+        d.text((180, y + 28), heading, font=get_font(32, bold=True), fill=TEXT_WHITE)
+        y += 120
+
+    d.text((70, h - 45), "Educational content only — not financial advice.", font=get_font(18), fill=TEXT_MUTED)
+    img.save(out_png)
+
+
+def draw_market_pulse_slide(snap, today_str, out_png):
+    """Slide 2: Indian Indices snapshot."""
+    w, h = 1280, 720
+    img = Image.new("RGB", (w, h), BG_COLOR)
+    d = ImageDraw.Draw(img)
+
+    d.rectangle([0, 0, w, 10], fill=ACCENT)
+    d.text((70, 50), f"INDIAN MARKET SNAPSHOT  |  {today_str}", font=get_font(24, bold=True), fill=ACCENT)
+    d.text((70, 95), "Key Indian Indices", font=get_font(48, bold=True), fill=TEXT_WHITE)
+
+    y = 215
+    for name in INDIA_KEYS:
+        price, pct = snap.get(name, (0.0, 0.0))
+        color = GREEN if pct >= 0 else RED
+        sign = "+" if pct >= 0 else ""
+        d.rounded_rectangle([70, y, w - 70, y + 115], radius=14, fill=CARD_BG, outline=(48, 54, 61), width=2)
+        d.text((105, y + 36), name, font=get_font(34, bold=True), fill=TEXT_WHITE)
+        d.text((620, y + 36), f"{price:,.2f}", font=get_font(34, bold=True), fill=TEXT_WHITE)
+        d.text((920, y + 36), f"{sign}{pct:.2f}%", font=get_font(34, bold=True), fill=color)
+        y += 140
+
+    d.text((70, h - 45), "Source: Yahoo Finance (delayed/closing data) — educational only.", font=get_font(18), fill=TEXT_MUTED)
+    img.save(out_png)
+
+
+def draw_world_markets_slide(snap, today_str, out_png):
+    """Slide 3: US, European & Asian market indices in a 2-column grid."""
+    w, h = 1280, 720
+    img = Image.new("RGB", (w, h), BG_COLOR)
+    d = ImageDraw.Draw(img)
+
+    d.rectangle([0, 0, w, 10], fill=ACCENT_BLUE)
+    d.text((70, 45), f"GLOBAL MARKET CUES  |  {today_str}", font=get_font(22, bold=True), fill=ACCENT_BLUE)
+    d.text((70, 85), "World Markets Snapshot", font=get_font(46, bold=True), fill=TEXT_WHITE)
+
+    col_x = [70, 660]
+    row_y_start = 180
+    card_w, card_h = 550, 95
+    gap_y = 20
+
+    for i, name in enumerate(WORLD_KEYS):
+        price, pct = snap.get(name, (0.0, 0.0))
+        color = GREEN if pct >= 0 else RED
+        sign = "+" if pct >= 0 else ""
+
+        x = col_x[i % 2]
+        y = row_y_start + (i // 2) * (card_h + gap_y)
+
+        d.rounded_rectangle([x, y, x + card_w, y + card_h], radius=12, fill=CARD_BG, outline=(48, 54, 61), width=2)
+        d.text((x + 25, y + 28), name, font=get_font(28, bold=True), fill=TEXT_WHITE)
+        d.text((x + 245, y + 28), f"{price:,.0f}", font=get_font(28, bold=True), fill=TEXT_WHITE)
+        d.text((x + 415, y + 28), f"{sign}{pct:.2f}%", font=get_font(28, bold=True), fill=color)
+
+    d.text((70, h - 45), "Source: Yahoo Finance (delayed/closing data) — educational only.", font=get_font(18), fill=TEXT_MUTED)
+    img.save(out_png)
+
+
+def draw_forex_slide(snap, today_str, out_png):
+    """Slide 4: Key INR & major global forex pairs."""
+    w, h = 1280, 720
+    img = Image.new("RGB", (w, h), BG_COLOR)
+    d = ImageDraw.Draw(img)
+
+    d.rectangle([0, 0, w, 10], fill=ACCENT)
+    d.text((70, 45), f"FOREIGN EXCHANGE  |  {today_str}", font=get_font(22, bold=True), fill=ACCENT)
+    d.text((70, 85), "Currency & Forex Snapshot", font=get_font(46, bold=True), fill=TEXT_WHITE)
+
+    col_x = [70, 660]
+    row_y_start = 185
+    card_w, card_h = 550, 110
+    gap_y = 28
+
+    for i, name in enumerate(FX_KEYS):
+        price, pct = snap.get(name, (0.0, 0.0))
+        color = GREEN if pct >= 0 else RED
+        sign = "+" if pct >= 0 else ""
+        fmt_price = f"{price:,.4f}" if name == "EUR/USD" else f"{price:,.2f}"
+
+        x = col_x[i % 2]
+        y = row_y_start + (i // 2) * (card_h + gap_y)
+
+        d.rounded_rectangle([x, y, x + card_w, y + card_h], radius=12, fill=CARD_BG, outline=(48, 54, 61), width=2)
+        d.text((x + 25, y + 36), name, font=get_font(28, bold=True), fill=TEXT_WHITE)
+        d.text((x + 250, y + 36), fmt_price, font=get_font(28, bold=True), fill=TEXT_WHITE)
+        d.text((x + 415, y + 36), f"{sign}{pct:.2f}%", font=get_font(28, bold=True), fill=color)
+
+    d.text((70, h - 45), "Source: Yahoo Finance FX rates — educational content only.", font=get_font(18), fill=TEXT_MUTED)
+    img.save(out_png)
+
+
+def draw_crypto_slide(snap, today_str, out_png):
+    """Slide 5: Major 24/7 cryptocurrencies."""
+    w, h = 1280, 720
+    img = Image.new("RGB", (w, h), BG_COLOR)
+    d = ImageDraw.Draw(img)
+
+    d.rectangle([0, 0, w, 10], fill=ACCENT_BLUE)
+    d.text((70, 45), f"CRYPTOCURRENCY MARKETS (24/7)  |  {today_str}", font=get_font(22, bold=True), fill=ACCENT_BLUE)
+    d.text((70, 85), "Crypto Pulse Snapshot", font=get_font(46, bold=True), fill=TEXT_WHITE)
+
+    col_x = [70, 660]
+    row_y_start = 185
+    card_w, card_h = 550, 110
+    gap_y = 28
+
+    for i, name in enumerate(CRYPTO_KEYS):
+        price, pct = snap.get(name, (0.0, 0.0))
+        color = GREEN if pct >= 0 else RED
+        sign = "+" if pct >= 0 else ""
+        fmt_price = f"${price:,.4f}" if name in ["XRP", "Dogecoin"] else f"${price:,.2f}"
+
+        x = col_x[i % 2]
+        y = row_y_start + (i // 2) * (card_h + gap_y)
+
+        d.rounded_rectangle([x, y, x + card_w, y + card_h], radius=12, fill=CARD_BG, outline=(48, 54, 61), width=2)
+        d.text((x + 25, y + 36), name, font=get_font(28, bold=True), fill=TEXT_WHITE)
+        d.text((x + 235, y + 36), fmt_price, font=get_font(28, bold=True), fill=TEXT_WHITE)
+        d.text((x + 415, y + 36), f"{sign}{pct:.2f}%", font=get_font(28, bold=True), fill=color)
+
+    d.text((70, h - 45), "Source: Yahoo Finance (delayed USD prices) — educational only.", font=get_font(18), fill=TEXT_MUTED)
+    img.save(out_png)
+
+
+def draw_topic_detail_slide(num, total, heading, bullets, out_png):
+    """Slides 6+: Explains one topic at a time with clean bullet points."""
+    w, h = 1280, 720
+    img = Image.new("RGB", (w, h), BG_COLOR)
+    d = ImageDraw.Draw(img)
+
+    d.rectangle([0, 0, w, 10], fill=ACCENT_BLUE)
+    d.text((70, 50), f"TOPIC {num} OF {total}", font=get_font(24, bold=True), fill=ACCENT_BLUE)
+
+    y = 100
+    for line in textwrap.wrap(heading, width=36):
+        d.text((70, y), line, font=get_font(48, bold=True), fill=TEXT_WHITE)
+        y += 58
+
+    card_top = max(y + 25, 220)
+    d.rounded_rectangle([70, card_top, w - 70, h - 85], radius=16, fill=CARD_BG, outline=(48, 54, 61), width=2)
+
+    by = card_top + 45
+    for b in bullets:
+        d.ellipse([110, by + 12, 128, by + 30], fill=ACCENT)
+        for line in textwrap.wrap(b, width=48):
+            d.text((150, by), line, font=get_font(30), fill=TEXT_WHITE)
+            by += 44
+        by += 26
+
+    d.text((70, h - 45), "Educational content only — not financial advice.", font=get_font(18), fill=TEXT_MUTED)
+    img.save(out_png)
+
+
+def draw_short_slide(snap, topic, today_str, out_png):
+    """Vertical 1080x1920 slide for YouTube Shorts highlighting all 4 asset classes."""
+    w, h = 1080, 1920
+    img = Image.new("RGB", (w, h), BG_COLOR)
+    d = ImageDraw.Draw(img)
+
+    d.rectangle([0, 0, w, 18], fill=ACCENT)
+    d.text((70, 100), f"GLOBAL MARKET PULSE • {today_str}", font=get_font(30, bold=True), fill=ACCENT)
+
+    y = 175
+    for line in textwrap.wrap(topic["title"], width=22):
+        d.text((70, y), line, font=get_font(56, bold=True), fill=TEXT_WHITE)
+        y += 70
+
+    # Key cross-market snapshot for Shorts (1 from each category)
+    highlight_items = [
+        ("Nifty 50", ""),
+        ("S&P 500", ""),
+        ("USD/INR", "₹"),
+        ("Bitcoin", "$"),
+    ]
+    y = max(y + 45, 420)
+    for name, prefix in highlight_items:
+        price, pct = snap.get(name, (0.0, 0.0))
+        color = GREEN if pct >= 0 else RED
+        sign = "+" if pct >= 0 else ""
+        d.rounded_rectangle([70, y, w - 70, y + 165], radius=20, fill=CARD_BG, outline=(48, 54, 61), width=3)
+        d.text((115, y + 28), name, font=get_font(36, bold=True), fill=TEXT_MUTED)
+        d.text((115, y + 80), f"{prefix}{price:,.2f}", font=get_font(48, bold=True), fill=TEXT_WHITE)
+        d.text((665, y + 68), f"{sign}{pct:.2f}%", font=get_font(46, bold=True), fill=color)
+        y += 200
+
+    # Topics preview
+    y += 30
+    d.text((70, y), "TODAY'S TOPICS", font=get_font(32, bold=True), fill=ACCENT_BLUE)
+    y += 55
+    for i, ch in enumerate(topic["chapters"], start=1):
+        for line in textwrap.wrap(f"{i}. {ch['heading']}", width=34):
+            d.text((70, y), line, font=get_font(34, bold=True), fill=TEXT_WHITE)
+            y += 48
+        y += 14
+
+    d.text((70, h - 110), "Educational content only. Not financial advice.", font=get_font(26), fill=TEXT_MUTED)
+    img.save(out_png)
+
+
+# ---------------- YOUTUBE UPLOAD ----------------
 def get_youtube_client():
     creds = Credentials(
         token=None,
-        refresh_token=os.environ["YT_REFRESH_TOKEN"],
+        refresh_token=os.environ["YT_REFRESH_TOKEN"].strip(),
         token_uri="https://oauth2.googleapis.com/token",
-        client_id=os.environ["YT_CLIENT_ID"],
-        client_secret=os.environ["YT_CLIENT_SECRET"],
+        client_id=os.environ["YT_CLIENT_ID"].strip(),
+        client_secret=os.environ["YT_CLIENT_SECRET"].strip(),
         scopes=["https://www.googleapis.com/auth/youtube.upload"],
     )
     creds.refresh(Request())
     return build("youtube", "v3", credentials=creds)
 
 
-def upload_video(youtube, file_path, title, description, tags):
+def upload_video(yt, file_path, title, description, tags):
     body = {
         "snippet": {
             "title": title[:100],
-            "description": description[:4900],
-            "tags": tags,
-            "categoryId": "27",  # Education
+            "description": description[:5000],
+            "tags": tags[:15],
+            "categoryId": "25",
         },
         "status": {
-            "privacyStatus": PRIVACY_STATUS,
+            "privacyStatus": YT_PRIVACY,
             "selfDeclaredMadeForKids": False,
         },
     }
-    media = MediaFileUpload(file_path, chunksize=5 * 1024 * 1024, resumable=True, mimetype="video/mp4")
-    req = youtube.videos().insert(part="snippet,status", body=body, media_body=media)
-
-    response = None
-    while response is None:
-        status, response = req.next_chunk()
-        if status:
-            print(f"Uploading {os.path.basename(file_path)}: {int(status.progress() * 100)}%")
-    print(f"Uploaded! Video ID: {response['id']}")
+    media = MediaFileUpload(str(file_path), chunksize=-1, resumable=True, mimetype="video/mp4")
+    req = yt.videos().insert(part="snippet,status", body=body, media_body=media)
+    resp = None
+    while resp is None:
+        _, resp = req.next_chunk()
+    print(f"Uploaded: {title} -> https://youtu.be/{resp['id']}")
+    return resp["id"]
 
 
+# ---------------- MAIN ----------------
 def main():
     today = datetime.date.today().strftime("%d %b %Y")
-    idx = load_state()
-    topic = TOPICS[idx]
-    data = fetch_market_data()
-    tags = [t.lstrip("#") for t in topic["hashtags"].split()] + ["Nifty 50", "Sensex", "FII DII", "Stock Market Today"]
-    disclaimer = "\n\nDisclaimer: For educational and informational purposes only. Not SEBI-registered investment advice."
+    topic = load_next_topic()
+    snap = fetch_market_snapshot()
+    disclaimer = "\n\nDisclaimer: This video is for educational purposes only and is not SEBI-registered investment advice."
+    tags = ["Indian Stock Market", "Nifty 50", "S&P 500", "Forex", "Crypto", "Bitcoin"]
+
+    # 1. Build Short (always runs)
+    short_png = OUT_DIR / "short.png"
+    short_mp3 = OUT_DIR / "short.mp3"
+    short_mp4 = OUT_DIR / "short.mp4"
+    draw_short_slide(snap, topic, today, short_png)
+
+    short_speech = (
+        f"Here is your global and Indian market update for {today}. "
+        f"Today's topics are: {', '.join(c['heading'] for c in topic['chapters'])}. "
+    )
+    for name, unit in [("Nifty 50", ""), ("S&P 500", ""), ("USD/INR", "rupees"), ("Bitcoin", "dollars")]:
+        price, pct = snap.get(name, (0.0, 0.0))
+        if price > 0:
+            direction = "up" if pct >= 0 else "down"
+            short_speech += f"{name} is at {price:,.2f} {unit}, {direction} {abs(pct):.2f} percent. "
+    short_speech += "Check the full episode on our channel for complete world markets, forex, crypto, and topic breakdowns."
+
+    make_voice(short_speech, short_mp3)
+    render_mp4(short_png, short_mp3, short_mp4)
 
     yt = get_youtube_client()
+    short_title = f"Market Pulse ({today}) | {topic['title'][:45]} #Shorts"
+    upload_video(
+        yt,
+        short_mp4,
+        short_title,
+        f"India, World Markets, Forex & Crypto update.\n\n{topic['hashtags']} #Shorts{disclaimer}",
+        tags + ["Shorts"],
+    )
 
-    if UPLOAD_SLOT == "morning":
-        short_vid = build_short(data, topic, "MORNING MARKET PULSE")
-        upload_video(yt, short_vid, f"Pre-Market Pulse ({today}) | {topic['title'][:50]} #Shorts", f"Present market mood + today's concept.\n\n{topic['hashtags']} #Shorts{disclaimer}", tags + ["Shorts"])
-    elif UPLOAD_SLOT == "midday":
-        short_vid = build_short(data, topic, "MID-DAY MARKET PULSE")
-        upload_video(yt, short_vid, f"Mid-Day Movers ({today}) | Nifty & Sensex #Shorts", f"Live mid-day movers snapshot.\n\n{topic['hashtags']} #Shorts{disclaimer}", tags + ["Shorts"])
-    else:
-        # Evening: Upload both recap Short and full Deep-Dive Long Video, then advance topic index
-        short_vid = build_short(data, topic, "MARKET CLOSE RECAP")
-        long_vid = build_long_video(data, topic)
-        upload_video(yt, short_vid, f"Market Close ({today}) | {topic['title'][:50]} #Shorts", f"Closing market pulse + today's deep dive.\n\n{topic['hashtags']} #Shorts{disclaimer}", tags + ["Shorts"])
-        upload_video(yt, long_vid, f"{today} Market Condition + {topic['title']}", f"Today's live Nifty/Sensex trend combined with a deep lesson on: {topic['title']}.\n\n{topic['hashtags']}{disclaimer}", tags)
-        save_state((idx + 1) % len(TOPICS))
+    # 2. Build Topics-First Long Episode (evening slot only)
+    if RUN_SLOT == "evening":
+        clips = []
+        headings = [c["heading"] for c in topic["chapters"]]
+
+        # Slide 1: Topics Overview FIRST
+        overview_png = OUT_DIR / "topics_overview.png"
+        overview_mp3 = OUT_DIR / "topics_overview.mp3"
+        overview_mp4 = OUT_DIR / "topics_overview.mp4"
+        draw_topics_overview_slide(topic["title"], headings, today, overview_png)
+
+        overview_speech = (
+            f"Welcome to your global and Indian market briefing for {today}. "
+            f"Our main theme is {topic['title']}. "
+            "Here are today's topics: "
+            + " ".join(f"Topic {i}: {h}." for i, h in enumerate(headings, start=1))
+            + " Let's first review Indian indices, world markets, forex, and crypto, and then explain each topic one by one."
+        )
+        make_voice(overview_speech, overview_mp3)
+        render_mp4(overview_png, overview_mp3, overview_mp4)
+        clips.append(overview_mp4)
+
+        # Slide 2: Indian Indices
+        pulse_png = OUT_DIR / "market_pulse.png"
+        pulse_mp3 = OUT_DIR / "market_pulse.mp3"
+        pulse_mp4 = OUT_DIR / "market_pulse.mp4"
+        draw_market_pulse_slide(snap, today, pulse_png)
+
+        pulse_speech = "First, here is the snapshot of major Indian indices. "
+        for name in INDIA_KEYS:
+            price, pct = snap.get(name, (0.0, 0.0))
+            if price > 0:
+                direction = "up" if pct >= 0 else "down"
+                pulse_speech += f"{name} is at {price:,.0f}, {direction} {abs(pct):.2f} percent. "
+        make_voice(pulse_speech, pulse_mp3)
+        render_mp4(pulse_png, pulse_mp3, pulse_mp4)
+        clips.append(pulse_mp4)
+
+        # Slide 3: World Markets
+        world_png = OUT_DIR / "world_markets.png"
+        world_mp3 = OUT_DIR / "world_markets.mp3"
+        world_mp4 = OUT_DIR / "world_markets.mp4"
+        draw_world_markets_slide(snap, today, world_png)
+
+        world_speech = "Next, global market cues. "
+        for name in WORLD_KEYS:
+            price, pct = snap.get(name, (0.0, 0.0))
+            if price > 0:
+                direction = "up" if pct >= 0 else "down"
+                world_speech += f"{name} is at {price:,.0f}, {direction} {abs(pct):.2f} percent. "
+        make_voice(world_speech, world_mp3)
+        render_mp4(world_png, world_mp3, world_mp4)
+        clips.append(world_mp4)
+
+        # Slide 4: Foreign Exchange
+        fx_png = OUT_DIR / "forex_pulse.png"
+        fx_mp3 = OUT_DIR / "forex_pulse.mp3"
+        fx_mp4 = OUT_DIR / "forex_pulse.mp4"
+        draw_forex_slide(snap, today, fx_png)
+
+        fx_speech = "Now for foreign exchange rates. "
+        for name in FX_KEYS:
+            price, pct = snap.get(name, (0.0, 0.0))
+            if price > 0:
+                direction = "up" if pct >= 0 else "down"
+                val = f"{price:.4f}" if name == "EUR/USD" else f"{price:.2f}"
+                fx_speech += f"{name} is at {val}, {direction} {abs(pct):.2f} percent. "
+        make_voice(fx_speech, fx_mp3)
+        render_mp4(fx_png, fx_mp3, fx_mp4)
+        clips.append(fx_mp4)
+
+        # Slide 5: Crypto Markets
+        crypto_png = OUT_DIR / "crypto_pulse.png"
+        crypto_mp3 = OUT_DIR / "crypto_pulse.mp3"
+        crypto_mp4 = OUT_DIR / "crypto_pulse.mp4"
+        draw_crypto_slide(snap, today, crypto_png)
+
+        crypto_speech = "And checking the twenty-four seven cryptocurrency markets. "
+        for name in CRYPTO_KEYS:
+            price, pct = snap.get(name, (0.0, 0.0))
+            if price > 0:
+                direction = "up" if pct >= 0 else "down"
+                val = f"{price:.4f}" if name in ["XRP", "Dogecoin"] else f"{price:,.2f}"
+                crypto_speech += f"{name} is at {val} dollars, {direction} {abs(pct):.2f} percent. "
+        make_voice(crypto_speech, crypto_mp3)
+        render_mp4(crypto_png, crypto_mp3, crypto_mp4)
+        clips.append(crypto_mp4)
+
+        # Slides 6+: Individual Topic Explanations
+        total = len(topic["chapters"])
+        for i, ch in enumerate(topic["chapters"], start=1):
+            c_png = OUT_DIR / f"topic_{i}.png"
+            c_mp3 = OUT_DIR / f"topic_{i}.mp3"
+            c_mp4 = OUT_DIR / f"topic_{i}.mp4"
+            draw_topic_detail_slide(i, total, ch["heading"], ch["bullets"], c_png)
+            make_voice(ch["speech"], c_mp3)
+            render_mp4(c_png, c_mp3, c_mp4)
+            clips.append(c_mp4)
+
+        long_mp4 = OUT_DIR / "long_episode.mp4"
+        concat_mp4s(clips, long_mp4)
+
+        desc_lines = "\n".join(f"{i}. {h}" for i, h in enumerate(headings, start=1))
+        upload_video(
+            yt,
+            long_mp4,
+            f"{topic['title']} | Global & Indian Markets ({today})",
+            f"Markets covered: India, US, Europe, Asia, Forex & Crypto.\n\nTopics covered:\n{desc_lines}\n\n{topic['hashtags']}{disclaimer}",
+            tags,
+        )
 
 
 if __name__ == "__main__":
