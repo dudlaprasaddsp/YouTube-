@@ -22,11 +22,13 @@ if not os.path.exists(AUDIO_FILE):
     sys.exit(1)
 
 def create_video():
-    # Creates a clean 1080p dark-background video matching the length of my_voice.wav
+    # Cleans background noise, removes low rumble/hiss, and boosts volume to YouTube standard
+    audio_filter = "highpass=f=80,lowpass=f=12000,afftdn=nf=-25,loudnorm=I=-16:TP=-1.5:LRA=11"
     cmd = [
         "ffmpeg", "-y",
         "-f", "lavfi", "-i", "color=c=0x0f172a:s=1920x1080:r=24",
         "-i", AUDIO_FILE,
+        "-af", audio_filter,
         "-c:v", "libx264", "-tune", "stillimage",
         "-c:a", "aac", "-b:a", "192k",
         "-pix_fmt", "yuv420p",
@@ -34,7 +36,7 @@ def create_video():
         OUTPUT_VIDEO
     ]
     subprocess.run(cmd, check=True)
-    print(f"Created {OUTPUT_VIDEO} successfully.")
+    print(f"Created {OUTPUT_VIDEO} with cleaned audio successfully.")
 
 def upload_to_youtube():
     creds = Credentials(
